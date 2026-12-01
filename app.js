@@ -200,6 +200,31 @@ function entryHtml(e, showDate) {
     <span class="hrs">${fmtH(e.hours)}</span>
   </button>`;
 }
+/* The day as a 24-hour strip: how much of it went to each project (Tempo has no start times, so not when) */
+function dayStripHtml(list) {
+  const by = new Map();
+  list.forEach(e => by.set(e.projectId, (by.get(e.projectId) || 0) + e.hours));
+  const total = sumHours(list);
+  const scale = Math.max(24, total);
+  let left = 0;
+  const segs = [...by].map(([id, h]) => {
+    const p = projectById(id);
+    const w = (h / scale) * 100;
+    const s = `<span class="seg" style="left:${left}%;width:${w}%;--c:${p.color}"></span>`;
+    left += w;
+    return s;
+  }).join('');
+  const legend = [...by].map(([id, h]) => {
+    const p = projectById(id);
+    return `<span><span class="dot" style="--c:${p.color}"></span>${esc(p.name)} ${fmtH(h)}</span>`;
+  }).join('');
+  return `<div class="card strip-card" role="img" aria-label="${esc(tr('dayOf24', fmtNum(total)))}">
+    <p class="strip-title">${tr('dayOf24', fmtNum(total))}</p>
+    <div class="strip">${segs}</div>
+    <div class="strip-axis"><span>0 h</span><span>12 h</span><span>${fmtNum(scale)} h</span></div>
+    <div class="strip-legend">${legend}</div>
+  </div>`;
+}
 function dayHtml() {
   const list = data.entries.filter(e => e.date === ui.day).sort((a, b) => a.created - b.created);
   const isToday = ui.day === todayKey();
@@ -214,7 +239,7 @@ function dayHtml() {
       <button class="icon-btn" data-act="day-next" aria-label="${tr('nextDay')}">›</button>
     </div>
     <p class="big-total">${fmtNum(sumHours(list))} <small>h</small></p>
-    ${list.length ? `<div class="card">${list.map(e => entryHtml(e)).join('')}</div>` : `<p class="empty">${tr('nothingLogged')}</p>`}
+    ${list.length ? dayStripHtml(list) + `<div class="card">${list.map(e => entryHtml(e)).join('')}</div>` : `<p class="empty">${tr('nothingLogged')}</p>`}
     <button class="btn primary wide" data-act="add-entry">+ ${tr('addEntry')}</button>
     ${creditHtml()}
   </div>`;
@@ -596,6 +621,11 @@ function menuHtml() {
       <button class="btn primary" data-act="export">${tr('exportBackup')}</button>
       <label class="btn">${tr('importBackup')}<input type="file" accept=".json,application/json" id="import-file" hidden></label>
     </div>
+    <h3>${tr('csvTitle')}</h3>
+    <p class="note">${tr('csvNote')}</p>
+    <div class="btns">
+      <button class="btn" data-act="export-csv">${tr('exportCsv')}</button>
+    </div>
     ${creditHtml()}
   </div>`;
 }
@@ -615,6 +645,39 @@ function exportBackup() {
     render();
   } catch (e) {
     toast(tr('backupFailed'));
+  }
+}
+/* A spreadsheet file, one row per entry. Italian uses ; and a decimal comma, as Excel does in Italy.
+   Cells starting with = + - @ get a leading ' so a spreadsheet never runs them as formulas. */
+function exportCsv() {
+  if (!data.entries.length) { toast(tr('csvEmpty')); return; }
+  const it = lang === 'it';
+  const sep = it ? ';' : ',';
+  const cell = v => {
+    let s = String(v);
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return /["\n\r]/.test(s) || s.includes(sep) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  const num = n => { const s = String(Math.round(n * 100) / 100); return it ? s.replace('.', ',') : s; };
+  const rows = data.entries.slice()
+    .sort((a, b) => a.date.localeCompare(b.date) || a.created - b.created)
+    .map(e => {
+      const p = projectById(e.projectId);
+      return [e.date, p ? p.name : '', num(e.hours), e.note].map(cell).join(sep);
+    });
+  const head = [tr('csvDate'), tr('csvProject'), tr('csvHours'), tr('csvNoteCol')].map(cell).join(sep);
+  try {
+    const blob = new Blob(['﻿' + [head, ...rows].join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `tempo-${todayKey()}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    toast(tr('csvSaved'));
+  } catch (e) {
+    toast(tr('csvFailed'));
   }
 }
 async function importBackup(file) {
@@ -683,6 +746,7 @@ document.addEventListener('click', ev => {
     case 'delete-project': { const p = projectById(sheet.querySelector('form').dataset.id); if (p) deleteProject(p); break; }
     case 'lang': setLang(b.dataset.lang); break;
     case 'export': exportBackup(); break;
+    case 'export-csv': exportCsv(); break;
   }
 });
 document.addEventListener('submit', ev => {
